@@ -51,6 +51,7 @@ export function calculateDailyWaterIntake(
 /**
  * 生成喝水计划
  * 根据起床时间和总饮水量，智能分配喝水时间点
+ * 分为三个阶段：启动杯（早晨大量补水）、主喝水段（均匀分配）、收水段（逐渐减少）
  */
 export function generateWaterPlan(wakeTime: string, totalAmount: number): WaterTimeSlot[] {
   const [wakeHour, wakeMinute] = wakeTime.split(':').map(Number);
@@ -73,15 +74,31 @@ export function generateWaterPlan(wakeTime: string, totalAmount: number): WaterT
   // 根据活动时间决定喝水次数（每1.5-2小时一次）
   const drinkCount = Math.max(6, Math.min(10, Math.floor(activeMinutes / 90)));
   
-  // 计算每次喝水量
-  const amountPerDrink = Math.round(totalAmount / drinkCount / 50) * 50;
+  // 三阶段水量分配策略
+  // 1. 启动杯：第一杯占总量的18%（补充夜间流失）
+  // 2. 收水段：最后2杯，每杯占总量的10%（避免影响睡眠）
+  // 3. 主喝水段：中间部分均匀分配剩余水量
+  
+  const startupAmount = Math.round(totalAmount * 0.18 / 50) * 50; // 启动杯
+  const windDownCount = Math.min(2, drinkCount - 1); // 收水段次数
+  const windDownAmountPer = Math.round(totalAmount * 0.10 / 50) * 50; // 每次收水量
+  const windDownTotalAmount = windDownAmountPer * windDownCount;
+  
+  // 主喝水段剩余水量和次数
+  const mainDrinkCount = drinkCount - 1 - windDownCount;
+  const mainDrinkTotalAmount = totalAmount - startupAmount - windDownTotalAmount;
+  const mainDrinkAmountPer = mainDrinkCount > 0 
+    ? Math.round(mainDrinkTotalAmount / mainDrinkCount / 50) * 50 
+    : 0;
   
   // 生成喝水时间点
   const timeSlots: WaterTimeSlot[] = [];
   const interval = Math.floor(activeMinutes / drinkCount);
   
   // 时间段标签
-  const getTimeLabel = (hour: number): string => {
+  const getTimeLabel = (hour: number, index: number, total: number): string => {
+    if (index === 0) return '启动杯';
+    if (index >= total - windDownCount) return '收水段';
     if (hour >= 6 && hour < 9) return '早晨';
     if (hour >= 9 && hour < 12) return '上午';
     if (hour >= 12 && hour < 14) return '午间';
@@ -91,21 +108,38 @@ export function generateWaterPlan(wakeTime: string, totalAmount: number): WaterT
     return '深夜';
   };
   
+  let accumulatedAmount = 0;
+  
   for (let i = 0; i < drinkCount; i++) {
     const minutesFromWake = i * interval + (i === 0 ? 0 : 30); // 第一次起床后立即喝，之后间隔
     const totalMinutes = (wakeMinutes + minutesFromWake) % (24 * 60);
     const hour = Math.floor(totalMinutes / 60);
     const minute = totalMinutes % 60;
     
-    // 最后一次喝水量可能需要调整以达到总量
-    const amount = i === drinkCount - 1 
-      ? totalAmount - (amountPerDrink * (drinkCount - 1))
-      : amountPerDrink;
+    // 根据阶段分配水量
+    let amount: number;
+    if (i === 0) {
+      // 启动杯
+      amount = startupAmount;
+    } else if (i >= drinkCount - windDownCount) {
+      // 收水段
+      amount = windDownAmountPer;
+    } else {
+      // 主喝水段
+      amount = mainDrinkAmountPer;
+    }
+    
+    accumulatedAmount += amount;
+    
+    // 最后一次调整，确保总量准确
+    if (i === drinkCount - 1) {
+      amount = amount + (totalAmount - accumulatedAmount);
+    }
     
     timeSlots.push({
       time: `${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}`,
       amount,
-      label: getTimeLabel(hour),
+      label: getTimeLabel(hour, i, drinkCount),
     });
   }
   
